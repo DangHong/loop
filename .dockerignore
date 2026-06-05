@@ -1,0 +1,17 @@
+# Loại trừ khỏi Docker build context (giảm kích thước + tránh đè node_modules)
+**/node_modules
+**/dist
+**/.turbo
+**/coverage
+.git
+.github
+_bmad
+_bmad-output
+docs
+**/*.log
+**/.env
+**/.env.*
+!**/.env.example
+docker-compose*.yml
+deploy/
+**/.DS_Store

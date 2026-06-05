@@ -28,8 +28,7 @@ setup_code() {
     git pull origin main
   else
     mkdir -p /opt/loop
-    # Thay bằng URL repo thực tế của bạn
-    git clone <YOUR_REPO_URL> /opt/loop
+    git clone "${LOOP_REPO_URL:-https://github.com/bvn2ky7tk2-hash/loop.git}" /opt/loop
     cd /opt/loop
   fi
 }
@@ -38,36 +37,55 @@ setup_code() {
 setup_env() {
   echo "[3/5] Kiểm tra .env..."
   if [ ! -f "/opt/loop/.env" ]; then
-    echo "Chưa có .env — tạo mới với giá trị mặc định"
-    cat > /opt/loop/.env << 'ENVEOF'
-# === PRODUCTION ENV — Loop ERP ===
+    echo "Chưa có .env — sinh secrets MẠNH tự động (openssl rand)"
 
-# JWT (BẮT BUỘC đổi trước khi chạy)
-JWT_SECRET=CHANGE_THIS_TO_RANDOM_64_CHARS_STRING
-JWT_REFRESH_SECRET=CHANGE_THIS_REFRESH_TO_RANDOM_64_CHARS
+    # Domain: lấy từ biến môi trường LOOP_DOMAIN, mặc định loop.smartwork.com.vn
+    DOMAIN="${LOOP_DOMAIN:-loop.smartwork.com.vn}"
+    JWT_SECRET="$(openssl rand -hex 32)"
+    JWT_REFRESH_SECRET="$(openssl rand -hex 32)"
+    MINIO_SECRET_KEY="$(openssl rand -hex 24)"
+    # Mật khẩu admin: từ ADMIN_PASSWORD nếu có, ngược lại sinh ngẫu nhiên
+    ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)}"
 
-# CORS
-CORS_ORIGIN=http://loop.smartwork.com.vn
+    cat > /opt/loop/.env << ENVEOF
+# === PRODUCTION ENV — Loop ERP (sinh tự động $(date -u +%Y-%m-%dT%H:%M:%SZ)) ===
+NODE_ENV=production
+DEPLOYMENT_MODE=onprem
+TENANT_ENFORCEMENT=false
+
+# JWT (sinh ngẫu nhiên — KHÔNG chia sẻ)
+JWT_SECRET=${JWT_SECRET}
+JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET}
+
+# CORS + public URL
+CORS_ORIGIN=http://${DOMAIN}
 
 # MinIO
 MINIO_ACCESS_KEY=loop_minio_prod
-MINIO_SECRET_KEY=loop_minio_secret_prod
-MINIO_PUBLIC_URL=http://loop.smartwork.com.vn/storage
+MINIO_SECRET_KEY=${MINIO_SECRET_KEY}
+MINIO_PUBLIC_URL=http://${DOMAIN}/storage
+
+# Tài khoản admin khởi tạo (entrypoint seed lần đầu)
+ADMIN_EMAIL=admin@loop.vn
+ADMIN_PASSWORD=${ADMIN_PASSWORD}
 
 # SMTP (tuỳ chọn)
 # SMTP_HOST=smtp.gmail.com
 # SMTP_PORT=587
 # SMTP_USER=your@email.com
 # SMTP_PASS=your_app_password
-# SMTP_FROM=noreply@loop.smartwork.com.vn
+# SMTP_FROM=noreply@${DOMAIN}
 ENVEOF
+
+    chmod 600 /opt/loop/.env
     echo ""
-    echo "⚠️  QUAN TRỌNG: Hãy sửa JWT_SECRET và JWT_REFRESH_SECRET trong /opt/loop/.env"
-    echo "   Dùng lệnh: nano /opt/loop/.env"
+    echo "✅ Đã tạo /opt/loop/.env với secrets mạnh."
+    echo "   👤 Admin đăng nhập: admin@loop.vn"
+    echo "   🔑 Mật khẩu admin:  ${ADMIN_PASSWORD}"
+    echo "   ⚠️  LƯU LẠI mật khẩu này ngay (chỉ hiển thị 1 lần)."
     echo ""
-    read -p "Nhấn Enter sau khi đã sửa .env để tiếp tục..."
   else
-    echo ".env đã tồn tại — giữ nguyên"
+    echo ".env đã tồn tại — giữ nguyên (không ghi đè secrets)"
   fi
 }
 
@@ -87,8 +105,14 @@ start_services() {
 health_check() {
   echo "[5/5] Kiểm tra health..."
   sleep 5
-  if curl -sf http://localhost/api/v1/health > /dev/null 2>&1; then
-    echo "✅ Backend API: OK"
+  # Readiness (public, qua nginx → backend:3000). Thử tối đa ~60s.
+  ok=0
+  for i in $(seq 1 30); do
+    if curl -sf http://localhost/health/readiness > /dev/null 2>&1; then ok=1; break; fi
+    sleep 2
+  done
+  if [ "$ok" = "1" ]; then
+    echo "✅ Backend API: OK (readiness)"
   else
     echo "⚠️  Backend chưa sẵn sàng — xem log: docker compose logs backend"
   fi
